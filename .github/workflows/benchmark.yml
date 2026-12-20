@@ -19,6 +19,7 @@ concurrency:
 env:
   FLOWSHARD_API_URL: ${{ vars.FLOWSHARD_API_URL }}
   MODE: ${{ inputs.mode || 'baseline' }}
+  FORCE_COLOR: '1'
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -40,7 +41,7 @@ jobs:
       - name: Discover exact manifest
         working-directory: upstream
         run: |
-          yarn jest --config jest.config.ci.mjs --listTests | grep '^/' | sed "s|^$PWD/||" | sort -u > "$RUNNER_TEMP/manifest.txt"
+          yarn jest --color --config jest.config.ci.mjs --listTests | grep '^/' | sed "s|^$PWD/||" | sort -u > "$RUNNER_TEMP/manifest.txt"
           test -s "$RUNNER_TEMP/manifest.txt"
       - name: Create one private-server plan
         if: env.MODE == 'plan'
@@ -115,11 +116,11 @@ jobs:
           start=$(date +%s%3N)
           set +e
           if [ "$MODE" = baseline ]; then
-            env -u FLOWSHARD_API_KEY yarn jest --config jest.config.ci.mjs --max-workers=4 --shard="$SHARD/4" --json --outputFile="$RUNNER_TEMP/reports/native.json"
+            env -u FLOWSHARD_API_KEY yarn jest --color --config jest.config.ci.mjs --max-workers=4 --shard="$SHARD/4" --json --outputFile="$RUNNER_TEMP/reports/native.json"
           elif [ "$MODE" = plan ]; then
-            node "$RUNNER_TEMP/flowshard/flowshard.mjs" plan --format jest --list-file "$RUNNER_TEMP/manifest.txt" --plan-file "$RUNNER_TEMP/plan.json" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --order-file "$RUNNER_TEMP/order.json" --cmd "yarn jest --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
+            node "$RUNNER_TEMP/flowshard/flowshard.mjs" plan --format jest --list-file "$RUNNER_TEMP/manifest.txt" --plan-file "$RUNNER_TEMP/plan.json" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --order-file "$RUNNER_TEMP/order.json" --cmd "yarn jest --color --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
           else
-            node "$RUNNER_TEMP/flowshard/flowshard.mjs" queue --format jest --list-file "$RUNNER_TEMP/manifest.txt" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --cmd "yarn jest --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
+            node "$RUNNER_TEMP/flowshard/flowshard.mjs" queue --format jest --list-file "$RUNNER_TEMP/manifest.txt" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --cmd "yarn jest --color --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
           fi
           status=$?
           set -e
