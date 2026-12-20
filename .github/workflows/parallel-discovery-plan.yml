@@ -131,3 +131,4 @@ jobs:
           assert all(r['exitCode']==0 for r in rows) and not counts['failed'], 'Test failures; not valid savings proof'
           assert len(suites)==555 and counts['passed']==6349 and counts['pending']==280, 'Expected upstream suite/outcome counts changed'
           PY2
+# Repeat identical configuration to estimate run-to-run variability.
