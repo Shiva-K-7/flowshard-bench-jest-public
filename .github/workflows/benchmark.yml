@@ -30,16 +30,22 @@ jobs:
           ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
           path: upstream
           persist-credentials: false
+      - name: Use upstream-compatible short checkout path
+        run: |
+          mkdir -p /tmp/bench
+          mv upstream /tmp/bench/jest
+          ln -s /tmp/bench/jest upstream
+        
       - uses: actions/setup-node@v4
         with:
           node-version: 22.x
       - name: Install and build pinned upstream
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           yarn --immutable
           yarn build:js
       - name: Discover exact manifest
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           yarn jest --color --config jest.config.ci.mjs --listTests | grep '^/' | sed "s|^$PWD/||" | sort -u > "$RUNNER_TEMP/manifest.txt"
           test -s "$RUNNER_TEMP/manifest.txt"
@@ -47,7 +53,7 @@ jobs:
         if: env.MODE == 'plan'
         env:
           FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           mkdir -p "$RUNNER_TEMP/flowshard"
           for f in flowshard.mjs jest-sequencer.cjs; do
@@ -80,11 +86,17 @@ jobs:
           ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
           path: upstream
           persist-credentials: false
+      - name: Use upstream-compatible short checkout path
+        run: |
+          mkdir -p /tmp/bench
+          mv upstream /tmp/bench/jest
+          ln -s /tmp/bench/jest upstream
+        
       - uses: actions/setup-node@v4
         with:
           node-version: 22.x
       - name: Install and build pinned upstream
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           yarn --immutable
           yarn build:js
@@ -109,7 +121,7 @@ jobs:
       - name: Execute tests
         env:
           FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           mkdir -p "$RUNNER_TEMP/reports"
           # Baseline tests need no service credentials.
@@ -131,14 +143,14 @@ jobs:
         if: always() && env.MODE != 'baseline'
         env:
           FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           wall=$(python3 -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/measurement.json")); print((d["endMs"]-d["startMs"])/60000)')
           record_mode="$MODE"; if [ "$MODE" = baseline ]; then record_mode=static; fi
           node "$RUNNER_TEMP/flowshard/flowshard.mjs" record --format jest --report "$RUNNER_TEMP/reports" --shard "$SHARD" --total 4 --vcpus "$(nproc)" --mode "$record_mode" --wallMin "$wall"
       - name: Publish evidence (counts and identities only)
         if: always()
-        working-directory: upstream
+        working-directory: /tmp/bench/jest
         run: |
           python3 - <<'PY2'
           import json, os, pathlib
