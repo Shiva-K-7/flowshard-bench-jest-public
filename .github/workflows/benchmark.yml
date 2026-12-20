@@ -11,6 +11,10 @@ on:
         type: choice
         options: [baseline, plan, queue]
         default: baseline
+      seed_history:
+        description: 'Record a baseline as training data (not a clean baseline measurement)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -19,6 +23,7 @@ concurrency:
 env:
   FLOWSHARD_API_URL: ${{ vars.FLOWSHARD_API_URL }}
   MODE: ${{ inputs.mode || 'baseline' }}
+  SEED_HISTORY: ${{ inputs.seed_history && 'true' || 'false' }}
   FORCE_COLOR: '1'
 jobs:
   prepare:
@@ -110,7 +115,7 @@ jobs:
           name: plan
           path: ${{ runner.temp }}
       - name: Download only public runner interface
-        if: env.MODE != 'baseline'
+        if: env.MODE != 'baseline' || env.SEED_HISTORY == 'true'
         env:
           FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
         run: |
@@ -140,7 +145,7 @@ jobs:
           printf '{"mode":"%s","shard":%s,"startMs":%s,"endMs":%s,"vcpus":%s,"exitCode":%s}\n' "$MODE" "$SHARD" "$start" "$end" "$(nproc)" "$status" > "$RUNNER_TEMP/measurement.json"
           exit "$status"
       - name: Record raw timings
-        if: always() && env.MODE != 'baseline'
+        if: always() && (env.MODE != 'baseline' || env.SEED_HISTORY == 'true')
         env:
           FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
         working-directory: /tmp/bench/jest
