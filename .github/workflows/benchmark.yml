@@ -1,0 +1,188 @@
+# Copy only this workflow to a fresh public benchmark harness.
+name: jest pinned upstream benchmark
+run-name: ${{ inputs.mode || 'baseline' }} benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/benchmark.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [baseline, plan, queue]
+        default: baseline
+permissions:
+  contents: read
+concurrency:
+  group: controlled-benchmark
+  cancel-in-progress: false
+env:
+  FLOWSHARD_API_URL: ${{ vars.FLOWSHARD_API_URL }}
+  MODE: ${{ inputs.mode || 'baseline' }}
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jestjs/jest
+          ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Install and build pinned upstream
+        working-directory: upstream
+        run: |
+          yarn --immutable
+          yarn build:js
+      - name: Discover exact manifest
+        working-directory: upstream
+        run: |
+          yarn jest --config jest.config.ci.mjs --listTests | grep '^/' | sed "s|^$PWD/||" | sort -u > "$RUNNER_TEMP/manifest.txt"
+          test -s "$RUNNER_TEMP/manifest.txt"
+      - name: Create one private-server plan
+        if: env.MODE == 'plan'
+        env:
+          FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
+        working-directory: upstream
+        run: |
+          mkdir -p "$RUNNER_TEMP/flowshard"
+          for f in flowshard.mjs jest-sequencer.cjs; do
+            curl -fsS -H "Authorization: Bearer $FLOWSHARD_API_KEY" "$FLOWSHARD_API_URL/api/cli?repo=$GITHUB_REPOSITORY&file=$f" -o "$RUNNER_TEMP/flowshard/$f"
+          done
+          node "$RUNNER_TEMP/flowshard/flowshard.mjs" plan --list-file "$RUNNER_TEMP/manifest.txt" --format jest --total 4 --workers 4 --plan-out "$RUNNER_TEMP/plan.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest.txt
+      - uses: actions/upload-artifact@v4
+        if: env.MODE == 'plan'
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+  test:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jestjs/jest
+          ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Install and build pinned upstream
+        working-directory: upstream
+        run: |
+          yarn --immutable
+          yarn build:js
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: env.MODE == 'plan'
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - name: Download only public runner interface
+        if: env.MODE != 'baseline'
+        env:
+          FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/flowshard"
+          for f in flowshard.mjs jest-sequencer.cjs; do
+            curl -fsS -H "Authorization: Bearer $FLOWSHARD_API_KEY" "$FLOWSHARD_API_URL/api/cli?repo=$GITHUB_REPOSITORY&file=$f" -o "$RUNNER_TEMP/flowshard/$f"
+          done
+      - name: Execute tests
+        env:
+          FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
+        working-directory: upstream
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          # Baseline tests need no service credentials.
+          start=$(date +%s%3N)
+          set +e
+          if [ "$MODE" = baseline ]; then
+            env -u FLOWSHARD_API_KEY yarn jest --config jest.config.ci.mjs --max-workers=4 --shard="$SHARD/4" --json --outputFile="$RUNNER_TEMP/reports/native.json"
+          elif [ "$MODE" = plan ]; then
+            node "$RUNNER_TEMP/flowshard/flowshard.mjs" plan --format jest --list-file "$RUNNER_TEMP/manifest.txt" --plan-file "$RUNNER_TEMP/plan.json" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --order-file "$RUNNER_TEMP/order.json" --cmd "yarn jest --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
+          else
+            node "$RUNNER_TEMP/flowshard/flowshard.mjs" queue --format jest --list-file "$RUNNER_TEMP/manifest.txt" --total 4 --shard "$SHARD" --workers 4 --report-dir "$RUNNER_TEMP/reports" --cmd "yarn jest --config jest.config.ci.mjs --max-workers=4 --testSequencer $RUNNER_TEMP/flowshard/jest-sequencer.cjs --json --outputFile={report} --runTestsByPath {files}"
+          fi
+          status=$?
+          set -e
+          end=$(date +%s%3N)
+          printf '{"mode":"%s","shard":%s,"startMs":%s,"endMs":%s,"vcpus":%s,"exitCode":%s}\n' "$MODE" "$SHARD" "$start" "$end" "$(nproc)" "$status" > "$RUNNER_TEMP/measurement.json"
+          exit "$status"
+      - name: Record raw timings
+        if: always() && env.MODE != 'baseline'
+        env:
+          FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
+        working-directory: upstream
+        run: |
+          wall=$(python3 -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/measurement.json")); print((d["endMs"]-d["startMs"])/60000)')
+          record_mode="$MODE"; if [ "$MODE" = baseline ]; then record_mode=static; fi
+          node "$RUNNER_TEMP/flowshard/flowshard.mjs" record --format jest --report "$RUNNER_TEMP/reports" --shard "$SHARD" --total 4 --vcpus "$(nproc)" --mode "$record_mode" --wallMin "$wall"
+      - name: Publish evidence (counts and identities only)
+        if: always()
+        working-directory: upstream
+        run: |
+          python3 - <<'PY2'
+          import json, os, pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          m=json.loads((root/'measurement.json').read_text())
+          suites=[]
+          for p in sorted((root/'reports').glob('*.json')):
+              if p.name in ('queue-summary.json','order.json'): continue
+              d=json.loads(p.read_text())
+              for s in d['testResults']:
+                  suites.append({'file':os.path.relpath(s['name'],os.getcwd()),'durationMs':max(0,s.get('endTime',0)-s.get('startTime',0)) if s.get('startTime') and s.get('endTime') else None,'tests':[{'name':a['fullName'],'status':a['status']} for a in s['assertionResults']]})
+          m['suites']=suites
+          (root/'evidence.json').write_text(json.dumps(m))
+          PY2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+  verify:
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+      - name: Verify exact manifest and summarize test-phase metrics
+        run: |
+          python3 - <<'PY2'
+          import collections,json,pathlib
+          base=pathlib.Path('evidence')
+          expected=(base/'manifest/manifest.txt').read_text().splitlines()
+          rows=[json.loads(p.read_text()) for p in sorted(base.glob('evidence-*/evidence.json'))]
+          assert len(rows)==4 and {r['shard'] for r in rows}=={1,2,3,4}, 'Missing shard evidence'
+          assert len({r['vcpus'] for r in rows})==1, 'Mismatched runner CPU counts'
+          suites=[s for r in rows for s in r['suites']]
+          assert collections.Counter(s['file'] for s in suites)==collections.Counter(expected), 'Missing or duplicated suites'
+          counts=collections.Counter(t['status'] for s in suites for t in s['tests'])
+          print('TEST_PHASE_WALL_MS',max(r['endMs'] for r in rows)-min(r['startMs'] for r in rows))
+          print('TEST_PHASE_RUNNER_MS',sum(r['endMs']-r['startMs'] for r in rows))
+          print('SUITES',len(suites),'TEST_OUTCOMES',dict(counts))
+          import hashlib
+          identities=sorted((s['file'],t['name'],t['status']) for s in suites for t in s['tests'])
+          print('TEST_IDENTITY_SHA256',hashlib.sha256(json.dumps(identities,separators=(',',':')).encode()).hexdigest())
+          assert all(r['exitCode']==0 for r in rows) and not counts['failed'], 'Test failures; not valid savings proof'
+          PY2
