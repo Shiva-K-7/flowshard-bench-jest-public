@@ -1,0 +1,171 @@
+# Copy only this workflow to a fresh public benchmark harness.
+name: jest privately planned benchmark
+run-name: privately planned benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/offline-plan.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: controlled-benchmark
+  cancel-in-progress: false
+env:
+  MODE: offline-plan
+  FORCE_COLOR: '1'
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jestjs/jest
+          ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
+          path: upstream
+          persist-credentials: false
+      - name: Use upstream-compatible short checkout path
+        run: |
+          mkdir -p /tmp/bench
+          mv upstream /tmp/bench/jest
+          ln -s /tmp/bench/jest upstream
+        
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Install and build pinned upstream
+        working-directory: /tmp/bench/jest
+        run: |
+          yarn --immutable
+          yarn build:js
+      - name: Discover exact manifest
+        working-directory: /tmp/bench/jest
+        run: |
+          yarn jest --color --config jest.config.ci.mjs --listTests | grep '^/' | sed "s|^$PWD/||" | sort -u > "$RUNNER_TEMP/manifest.txt"
+          test -s "$RUNNER_TEMP/manifest.txt"
+      - name: Fetch immutable assignments and validate manifest
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Shiva-K-7/flowshard-bench-jest-public/fb88e6be2673c2eef182d6459303c77367eb8a14/plans/actual-baseline-50650066450.json -o "$RUNNER_TEMP/plan.json"
+          python3 - <<'PY2'
+          import os,json,pathlib,collections
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          plan=json.loads((root/'plan.json').read_text())
+          assert collections.Counter(f for shard in plan['shards'] for f in shard)==collections.Counter((root/'manifest.txt').read_text().splitlines())
+          PY2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+  test:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jestjs/jest
+          ref: a47fa649a8f20e79f7740d59941e2388cfe89a51
+          path: upstream
+          persist-credentials: false
+      - name: Use upstream-compatible short checkout path
+        run: |
+          mkdir -p /tmp/bench
+          mv upstream /tmp/bench/jest
+          ln -s /tmp/bench/jest upstream
+        
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Install and build pinned upstream
+        working-directory: /tmp/bench/jest
+        run: |
+          yarn --immutable
+          yarn build:js
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - name: Execute tests
+        working-directory: /tmp/bench/jest
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          # Standard Jest execution, with only file assignments changed.
+          start=$(date +%s%3N)
+          set +e
+          python3 - <<'PY2'
+          import json,os,pathlib,subprocess,sys
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          plan=json.loads((p/'plan.json').read_text())
+          files=plan['shards'][int(os.environ['SHARD'])-1]
+          sys.exit(subprocess.call(['yarn', 'jest', '--color', '--config', 'jest.config.ci.mjs', '--max-workers=4']+['--json','--outputFile='+str(p/'reports/native.json'),'--runTestsByPath']+files))
+          PY2
+          status=$?
+          set -e
+          end=$(date +%s%3N)
+          printf '{"mode":"%s","shard":%s,"startMs":%s,"endMs":%s,"vcpus":%s,"exitCode":%s}\n' "$MODE" "$SHARD" "$start" "$end" "$(nproc)" "$status" > "$RUNNER_TEMP/measurement.json"
+          exit "$status"
+      - name: Publish evidence (counts and identities only)
+        if: always()
+        working-directory: /tmp/bench/jest
+        run: |
+          python3 - <<'PY2'
+          import json, os, pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          m=json.loads((root/'measurement.json').read_text())
+          suites=[]
+          for p in sorted((root/'reports').glob('*.json')):
+              if p.name in ('queue-summary.json','order.json'): continue
+              d=json.loads(p.read_text())
+              for s in d['testResults']:
+                  suites.append({'file':os.path.relpath(s['name'],os.getcwd()),'durationMs':max(0,s.get('endTime',0)-s.get('startTime',0)) if s.get('startTime') and s.get('endTime') else None,'tests':[{'name':a['fullName'],'status':a['status']} for a in s['assertionResults']]})
+          m['suites']=suites
+          (root/'evidence.json').write_text(json.dumps(m))
+          PY2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+  verify:
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+      - name: Verify exact manifest and summarize test-phase metrics
+        run: |
+          python3 - <<'PY2'
+          import collections,json,pathlib
+          base=pathlib.Path('evidence')
+          expected=(base/'manifest/manifest.txt').read_text().splitlines()
+          rows=[json.loads(p.read_text()) for p in sorted(base.glob('evidence-*/evidence.json'))]
+          assert len(rows)==4 and {r['shard'] for r in rows}=={1,2,3,4}, 'Missing shard evidence'
+          assert len({r['vcpus'] for r in rows})==1, 'Mismatched runner CPU counts'
+          suites=[s for r in rows for s in r['suites']]
+          assert collections.Counter(s['file'] for s in suites)==collections.Counter(expected), 'Missing or duplicated suites'
+          counts=collections.Counter(t['status'] for s in suites for t in s['tests'])
+          print('TEST_PHASE_WALL_MS',max(r['endMs'] for r in rows)-min(r['startMs'] for r in rows))
+          print('TEST_PHASE_RUNNER_MS',sum(r['endMs']-r['startMs'] for r in rows))
+          print('SUITES',len(suites),'TEST_OUTCOMES',dict(counts))
+          import hashlib
+          identities=sorted((s['file'],t['name'],t['status']) for s in suites for t in s['tests'])
+          print('TEST_IDENTITY_SHA256',hashlib.sha256(json.dumps(identities,separators=(',',':')).encode()).hexdigest())
+          assert all(r['exitCode']==0 for r in rows) and not counts['failed'], 'Test failures; not valid savings proof'
+          PY2
