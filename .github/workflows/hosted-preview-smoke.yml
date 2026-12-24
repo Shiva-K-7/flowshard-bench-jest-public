@@ -1,0 +1,45 @@
+name: Hosted Preview smoke check
+on:
+  push:
+    branches: [benchmark/preview-42a859c7]
+    paths: ['.github/workflows/hosted-preview-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      PREVIEW: https://flowshard-git-feature-setup-wor-04f7ea-shivas-projects-575e6617.vercel.app
+      EXPECTED_REVISION: 42a859c7c431803c058568cbbe3110a9c494e7f8938738f4d3a7adcd09ff8998
+    steps:
+      - name: Verify hosted revision and licensed runtime
+        shell: bash
+        env:
+          FLOWSHARD_API_KEY: ${{ secrets.FLOWSHARD_API_KEY }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          headers=()
+          if [[ -n "$VERCEL_AUTOMATION_BYPASS_SECRET" ]]; then
+            headers+=(-H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET")
+          fi
+          status=$(curl --silent --show-error --proto '=https' --max-time 30 "${headers[@]}" -H "x-flowshard-expected-revision: $EXPECTED_REVISION" -o "$tmp/health.json" -w '%{http_code}' "$PREVIEW/api/health")
+          echo "Health HTTP $status"
+          [[ "$status" == 200 ]] || exit 1
+          jq -e '.ok == true and .revisionMatches == true' "$tmp/health.json" >/dev/null
+          echo "Exact hosted revision verified"
+          if [[ -z "$FLOWSHARD_API_KEY" ]]; then
+            echo "::error::Benchmark project API key is not configured"
+            exit 1
+          fi
+          for f in flowshard.mjs jest-sequencer.cjs; do
+            status=$(curl --silent --show-error --proto '=https' --max-time 30 "${headers[@]}" -H "Authorization: Bearer $FLOWSHARD_API_KEY" -o "$tmp/$f" -w '%{http_code}' "$PREVIEW/api/cli?repo=$GITHUB_REPOSITORY&file=$f")
+            echo "Licensed runtime $f HTTP $status"
+            [[ "$status" == 200 ]] || exit 1
+            node --check "$tmp/$f" >/dev/null 2>&1
+          done
+          echo "Both licensed runtime files parsed successfully; no test data changed."
