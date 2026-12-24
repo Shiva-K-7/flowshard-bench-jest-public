@@ -15,11 +15,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - name: Run tests (Flowshard queue)
+      - name: Run tests (Flowshard plan)
         run: |
           mkdir -p .flowshard/reports
           for f in flowshard.mjs jest-sequencer.cjs; do curl -fsS -H "Authorization: Bearer $FLOWSHARD_API_KEY" "https://flowshard.vercel.app/api/cli?repo=$GITHUB_REPOSITORY&file=$f" -o .flowshard/$f; done
-          node .flowshard/flowshard.mjs queue --format jest --specs src --shard ${{ matrix.shard }} --total 4 --workers 2 --cmd 'npx jest --json --outputFile={report} --testSequencer $PWD/.flowshard/jest-sequencer.cjs --runTestsByPath {files}'
+          FILES=$(node .flowshard/flowshard.mjs plan --format jest --specs src --shard ${{ matrix.shard }} --total 4 --workers 2 --order-file .flowshard/order.json)
+          FLOWSHARD_ORDER_FILE=.flowshard/order.json npx jest --json --outputFile=.flowshard/reports/jest.json --testSequencer $PWD/.flowshard/jest-sequencer.cjs --runTestsByPath $FILES
       - name: Record timings
         if: always()
         run: node .flowshard/flowshard.mjs record --format jest --report .flowshard/reports --shard ${{ matrix.shard }} --total 4
