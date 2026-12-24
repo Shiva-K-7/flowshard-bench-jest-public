@@ -1,0 +1,12 @@
+# Public Jest benchmark checkpoint
+
+Only the public Jest project is exercised. No hosted planner or service credentials. Use the pinned run URLs and commits below. Both builds use Jest a47fa649a8f20e79f7740d59941e2388cfe89a51, Node 22.x on ubuntu-latest, immutable Yarn install, build:js, four shards with four Jest workers, FORCE_COLOR, seed 421337 and no restored dependency cache.
+
+- [Native](https://github.com/Shiva-K-7/flowshard-bench-jest-public/actions/runs/51479819041) at 7db67b741a4b64f34367e648a4278a875c48034c passed all five jobs. 168 s elapsed, 6 s to first job, 161 s job span and 521 summed job seconds (8.683 runner minutes).
+- [Duration-balanced](https://github.com/Shiva-K-7/flowshard-bench-jest-public/actions/runs/51480023749) at cec84e772aabf850415a6d985f507ba6fb68e0b4 uses a public sequencer. Weights are rounded means of each public suite duration from runs 50692586349 and 50693267413. A local partition check assigned all 555 suites once. No savings claim.
+
+Retrieve the Actions REST run and jobs?per_page=100 for each ID, require successful completion of all five jobs and no rerun. Subtract run_started_at from updated_at for elapsed. Subtract run_started_at from earliest job start for initial wait, which includes workflow concurrency. Subtract earliest job start from latest completion for span. Sum completed_at minus started_at across all jobs for runner time. Provider billing is unknown.
+
+Download the five public workflow artifacts for each run via GitHub Actions. Keep ZIPs in RUN_ID/manifest/ and RUN_ID/evidence-N/ for N from 1 to 4. Run python3 compare-public.py 51479819041 51480023749. A raw identity mismatch exits 2 even if diagnostic label comparison matches. Check both raw counts and pending identities. Inspect Date-generated labels in the pinned isPrimitive suite separately. No claim of equal randomized inputs from counts alone.
+
+Local smoke evidence: pinned yarn build:js completed. A separate local-only check of the 18 isPrimitive assertions passed when a setupFilesAfterEnv fixture froze Date at 2026-01-01 UTC exclusively while defining that file and restored real timers in beforeAll. This setup was absent from both public runs. Repeating both arms under the same fixture would be required for strict generated-title parity if this title differs. The comparison script self-check on the native artifacts produced 6,629 entries with 280 pending and digest c27e19556eb2f94d84f1772c54f59a3028d97e7daac0538341918c05faa0026b.
