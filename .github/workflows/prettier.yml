@@ -1,0 +1,60 @@
+name: Prettier Linux Jest validation
+run-name: ${{ github.ref_name }}
+on:
+  push:
+    branches: ['proof/prettier-*']
+    paths: ['.github/workflows/prettier.yml']
+permissions:
+  contents: read
+concurrency:
+  group: controlled-benchmark
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: prettier/prettier
+          ref: 7daf52eaa21350924c6ad5a72c614cc887edd34e
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.24.0'
+          cache: yarn
+      - name: Install dependencies
+        run: |
+          corepack enable
+          test "$(yarn --version)" = 4.19.0
+          yarn --immutable
+      - name: Discover native suite inventory
+        run: |
+          mkdir "$RUNNER_TEMP/evidence"
+          yarn test --listTests --json --cacheDirectory="$RUNNER_TEMP/discovery" > "$RUNNER_TEMP/evidence/files.json"
+          node -p 'require("node:os").availableParallelism()'
+      - name: Run tests
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, resource, subprocess, time
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"])/"evidence"
+          command = ["yarn","test","--json","--outputFile="+str(dest/"report.json")]
+          start = time.monotonic_ns()
+          status = subprocess.run(command).returncode
+          elapsed = (time.monotonic_ns()-start)//1000000
+          usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+          (dest/"usage.json").write_text(json.dumps(dict(
+              root=os.getcwd(), elapsedMs=elapsed, exitCode=status,
+              cpuSec=usage.ru_utime+usage.ru_stime, maxRssKiB=usage.ru_maxrss,
+              cpus=len(os.sched_getaffinity(0)), mode="native")))
+          raise SystemExit(status)
+          PY
+      - name: Check debug benchmark
+        run: node bin/prettier.cjs --debug-benchmark package.json 2>&1 >/dev/null | grep "Latency avg" || exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: prettier-evidence
+          path: ${{ runner.temp }}/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
