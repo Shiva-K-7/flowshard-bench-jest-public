@@ -1,0 +1,41 @@
+name: Spring Boot cold build
+on:
+  push:
+    branches: [proof/spring-native-dec26-1]
+    paths: [.github/workflows/spring.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Shiva-K-7/spring-boot-flowshard
+          ref: f92bec5ab820fa1a8792bcae369f93748d67206e
+          persist-credentials: false
+      - name: Native Gradle build
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = f92bec5ab820fa1a8792bcae369f93748d67206e
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          nproc
+          free -m
+          df -h .
+          /usr/bin/time -v ./gradlew build --no-scan --profile --console=plain
+      - name: Test outcomes
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET,hashlib,json,collections
+          rows=[]
+          for f in pathlib.Path('.').glob('**/build/test-results/**/TEST-*.xml'):
+              for t in ET.parse(f).iter('testcase'):
+                  rows.append([str(f),t.get('classname'),t.get('name'),next((s for s in ['failure','error','skipped'] if t.find(s) is not None),'passed')])
+          print(len(rows),collections.Counter(r[-1] for r in rows),hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest())
+          assert rows
+          PY
