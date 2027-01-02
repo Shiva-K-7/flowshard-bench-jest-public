@@ -1,0 +1,53 @@
+name: Spring Boot matched build
+on:
+  push:
+    branches: [proof/spring-plan-jan02-1]
+    paths: [.github/workflows/spring.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Shiva-K-7/spring-boot-flowshard
+          ref: f92bec5ab820fa1a8792bcae369f93748d67206e
+          persist-credentials: false
+      - name: Flowshard planned Gradle build
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = f92bec5ab820fa1a8792bcae369f93748d67206e
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          nproc
+          free -m
+          df -h .
+          /usr/bin/time -v ./gradlew :smoke-test:spring-boot-smoke-test-data-couchbase:dockerTest --rerun :integration-test:spring-boot-server-integration-tests:buildApps :documentation:spring-boot-actuator-docs:nodeSetup :build-plugin:spring-boot-maven-plugin:nodeSetup :build-plugin:spring-boot-gradle-plugin:nodeSetup :documentation:spring-boot-docs:nodeSetup build --no-scan --profile --console=plain 
+      - name: Test outcomes
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET,hashlib,json,collections
+          rows=[]
+
+
+          for f in pathlib.Path('.').glob('**/build/test-results/**/TEST-*.xml'):
+              for t in ET.parse(f).iter('testcase'):
+                  rows.append([str(f),t.get('classname'),t.get('name'),next((s for s in ['failure','error','skipped'] if t.find(s) is not None),'passed')])
+          print(len(rows),collections.Counter(r[-1] for r in rows),hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest())
+          for row in rows:
+              if row[-1] in ('failure','error'): print('Unexpected result',json.dumps(row))
+          assert rows and not any(r[-1] in ('failure','error') for r in rows)
+          case = [r for r in rows if r[1]=='smoketest.data.couchbase.SampleDataCouchbaseApplicationSslTests' and r[2]=='testRepository()']
+          assert len(case)==1 and case[0][-1]=='passed'
+          digest=lambda data: hashlib.sha256(json.dumps(sorted(data)).encode()).hexdigest()
+          print('Prior digest explained by one additional failure:',digest(rows+[case[0][:3]+['failure']])=='04006ef938dad8c9479cc091c6cabd64c456f9813048726c748fac9c8632d727')
+          assert digest(rows)=='9282d9a85654d18320798a9e81fb184f7f568b639863e97d0f9c6ed33fd0bb00'
+          PY
+
+
+
